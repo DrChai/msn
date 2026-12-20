@@ -1,12 +1,13 @@
 import { defineConfig } from 'vite';
-import tsconfigPaths from 'vite-tsconfig-paths';
 import { viteStaticCopy } from 'vite-plugin-static-copy';
 import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig({
+  resolve: {
+    tsconfigPaths: true,
+  },
   plugins: [
     tailwindcss(),
-    tsconfigPaths(),
     viteStaticCopy({
       targets: [
         {
@@ -22,7 +23,7 @@ export default defineConfig({
   ],
   build: {
     outDir: 'dist', // Where built files go
-    rollupOptions: {
+    rolldownOptions: {
       input: {
         popup: './src/popup/index.html',
         options: './src/options/index.html',

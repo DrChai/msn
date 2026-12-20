@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "MSN - Money Sync to Notion",
-  "version": "1.1",
+  "version": "1.2.0",
   "description": "Extracts the balance amount from a page.",
   "permissions": ["activeTab", "scripting", "storage"],
   "host_permissions": ["https://api.notion.com/*"],

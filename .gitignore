@@ -110,4 +110,7 @@ jspm_packages/
 
 .idea
 
+# Local Codex configuration
+.codex/
+
 /test/hbConfig

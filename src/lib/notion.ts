@@ -186,10 +186,15 @@ export const createNotionClient = (apiKey: string): Client =>
   new Client({
     auth: apiKey.trim(),
     fetch: browserSafeFetch,
+    // The user's token is stored locally and used from the extension's own pages.
+    dangerouslyAllowBrowser: globalThis.location?.protocol === 'chrome-extension:',
   });
 
 const getDatabaseProperty = (database: Database, predicate: (property: DatabaseProperty) => boolean): DatabaseProperty | undefined =>
   database.properties.find(predicate);
+
+const findPropertyByName = (database: Database, name: string): DatabaseProperty | undefined =>
+  getDatabaseProperty(database, (property) => property.name === name);
 
 const missingBalanceFields = (database: Database): string[] => {
   const missing: string[] = [];
@@ -250,9 +255,6 @@ const buildSchemaStatus = (
     notes,
   };
 };
-
-const findPropertyByName = (database: Database, name: string): DatabaseProperty | undefined =>
-  getDatabaseProperty(database, (property) => property.name === name);
 
 const findPropertyByType = (database: Database, type: string): DatabaseProperty | undefined =>
   getDatabaseProperty(database, (property) => property.type === type);
@@ -499,7 +501,7 @@ export const connectNotionDatabase = async (
 
     const dataSource = await retrieveDataSource(notion, notionId);
     if (dataSource.parent?.type !== 'database_id') {
-      throw new Error('The provided data source is not directly attached to a Notion database.');
+      throw new Error('The provided data source is not directly attached to a Notion database.', { cause: error });
     }
 
     database =
