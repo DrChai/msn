@@ -6,7 +6,7 @@ const wealthsimpleDetectPageMode: InjectedPageFn<[], BankPageMode> = () => {
 
   const hasMatchingElement = (selectors: string[]) => selectors.some((selector) => Boolean(document.querySelector(selector)));
   const isWealthsimpleAccountLabel = (text: string) =>
-    text === 'Chequing' || text.startsWith('Credit card • ') || text.startsWith('Joint chequing • ');
+    text === 'Chequing' || text.startsWith('Credit card • ') || text.startsWith('Joint chequing • ') || /saving|save/i.test(text);
   const hasWealthsimpleHomeAccounts = () =>
     Array.from(document.querySelectorAll('a[href^="/app/account-details/"]')).some((link) => {
       if (!(link instanceof HTMLAnchorElement)) {
@@ -15,8 +15,9 @@ const wealthsimpleDetectPageMode: InjectedPageFn<[], BankPageMode> = () => {
 
       const labelledBy = link.getAttribute('aria-labelledby');
       const contentRoot = labelledBy ? document.getElementById(labelledBy) ?? link : link;
-      const text = contentRoot.textContent?.replace(/\s+/g, ' ').trim() ?? '';
-      return Boolean(text) && /\$[\d,]+(?:\.\d{2})?/.test(text);
+      const balance = link.closest('li')?.querySelector('[data-account-value-stack] [data-text-tabular-nums][data-text-weight="bold"]');
+      const text = (balance ?? contentRoot).textContent?.replace(/\s+/g, ' ').trim() ?? '';
+      return /\$\s*[\d,]+(?:\.\d{2})?/.test(text);
     });
   const hasWealthsimpleBalanceAccounts = () => {
     const isCurrencyLine = (text: string) => /[-+−–]?\s*\$[\d,]+(?:\.\d{2})?(?:\s*[A-Z]{3})?/.test(text);
@@ -70,7 +71,8 @@ const wealthsimpleDetectPageMode: InjectedPageFn<[], BankPageMode> = () => {
       return Boolean(amount && label);
     });
   };
-  const hasWealthsimpleCreditCardTransactions = () =>
+  const hasCashActivityRows = () => Boolean(document.querySelector('[data-fullstory="cash-activities"] button[aria-expanded]'));
+  const hasWealthsimpleActivityTransactions = () =>
     Array.from(document.querySelectorAll('button[aria-controls][id$="-header"]')).some((button) => {
       if (!(button instanceof HTMLElement)) {
         return false;
@@ -105,8 +107,13 @@ const wealthsimpleDetectPageMode: InjectedPageFn<[], BankPageMode> = () => {
     'table',
   ];
 
+  if ((pathname === '/app/home' || document.querySelector('[data-fullstory="page-home"]')) && hasWealthsimpleHomeAccounts()) {
+    return 'balances';
+  }
+
   if (
-    hasWealthsimpleCreditCardTransactions() ||
+    hasCashActivityRows() ||
+    hasWealthsimpleActivityTransactions() ||
     ((pathname.includes('/activity') ||
       pathname.includes('/transactions') ||
       pageText.includes('recent activity') ||
@@ -142,8 +149,9 @@ const wealthsimpleExtractAccountGroups: InjectedPageFn<[], AccountGroupMap> = ()
 
     const labelledBy = element.getAttribute('aria-labelledby');
     const contentRoot = labelledBy ? document.getElementById(labelledBy) ?? element : element;
-    const text = contentRoot.textContent?.replace(/\s+/g, ' ').trim() ?? '';
-    return Boolean(text) && /\$[\d,]+(?:\.\d{2})?/.test(text);
+    const balance = element.closest('li')?.querySelector('[data-account-value-stack] [data-text-tabular-nums][data-text-weight="bold"]');
+    const text = (balance ?? contentRoot).textContent?.replace(/\s+/g, ' ').trim() ?? '';
+    return /\$\s*[\d,]+(?:\.\d{2})?/.test(text);
   });
 
   if (containers.length === 0) {
@@ -188,7 +196,14 @@ const wealthsimpleExtractAccounts: InjectedPageFn<[selectedGroupKeys: string[]],
       .map((line) => line.trim())
       .filter(Boolean);
   };
+  const readText = (element: Element | null | undefined): string => element?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
   const getGroupTitle = (link: HTMLAnchorElement): string => {
+    const accountGroup = link.closest('[data-account-list-group]');
+    const groupTitle = readText(accountGroup?.querySelector('button[aria-expanded] [data-text-weight="bold"]:not([data-text-tabular-nums])'));
+    if (groupTitle) {
+      return groupTitle;
+    }
+
     const region = link.closest('[role="region"]');
     if (!(region instanceof HTMLElement)) {
       return '';
@@ -240,6 +255,26 @@ const wealthsimpleExtractAccounts: InjectedPageFn<[selectedGroupKeys: string[]],
 
     const labelledBy = container.getAttribute('aria-labelledby');
     const contentRoot = labelledBy ? document.getElementById(labelledBy) ?? container : container;
+    const balanceStack = container.closest('li')?.querySelector('[data-account-value-stack]');
+
+    // The refreshed home page uses an empty link over the account row. Read the
+    // accessible label and balance stack separately, excluding performance values.
+    if (balanceStack) {
+      const primaryName = readText(contentRoot.querySelector('[data-text-size="small"][data-text-truncate]'));
+      const secondaryName = readText(contentRoot.querySelector('[data-text-size="xsmall"][data-text-color="tertiary"]'));
+      const balance = readText(balanceStack.querySelector('[data-text-tabular-nums][data-text-weight="bold"]')).replace(/[−–]/g, '-');
+      const key = container.getAttribute('href');
+
+      const isValidBalance = /^[-+]?\s*\$\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{2})?(?:\s*[A-Z]{3})?$/.test(balance);
+      if (!primaryName || !key || !isValidBalance || seen.has(key)) {
+        return;
+      }
+
+      seen.add(key);
+      accounts.push({ key, name: buildAccountName(primaryName, secondaryName, getGroupTitle(container)), balance });
+      return;
+    }
+
     const lines = getElementLines(contentRoot);
 
     if (lines.length === 0) {
@@ -276,187 +311,200 @@ const wealthsimpleExtractAccounts: InjectedPageFn<[selectedGroupKeys: string[]],
 };
 
 const wealthsimpleExtractTransactions: InjectedPageFn<[], Transaction[]> = () => {
-  const isWealthsimpleAccountLabel = (text: string) =>
-    text === 'Chequing' ||
-    text.startsWith('Credit card • ') ||
-    text.startsWith('Joint chequing • ') ||
-    /saving|save/i.test(text);
-  const inferAccountType = (accountLabel: string): TransactionAccountType => {
-    const normalized = accountLabel.trim().toLowerCase();
+  const readText = (element: Element | null): string => element?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
 
-    if (normalized.startsWith('credit card')) {
+  const inferAccountType = (accountLabel: string): TransactionAccountType => {
+    if (/\bcredit card\b/i.test(accountLabel)) {
       return 'credit_card';
     }
-
-    if (normalized === 'chequing' || normalized.startsWith('joint chequing')) {
+    if (/\b(?:chequing|checking)\b/i.test(accountLabel)) {
       return 'checking';
     }
-
-    if (normalized.includes('saving') || normalized.includes('save')) {
+    if (/saving|save/i.test(accountLabel)) {
       return 'savings';
     }
-
     return 'unknown';
   };
-  const inferTransactionType = (rawAmountValue: number): TransactionType => (rawAmountValue < 0 ? 'debit' : 'credit');
 
-  const parseSignedAmount = (value: string): number => {
-    const normalized = value.replace(/[−–]/g, '-');
-    const parsed = parseFloat(normalized.replace(/[^0-9.-]+/g, ''));
-    return Number.isNaN(parsed) ? 0 : parsed;
+  const parseAmount = (value: string): { rawAmountValue: number; currencyCode: string | null } | null => {
+    const normalized = value.replace(/[−–]/g, '-').trim();
+    const match = normalized.match(/^([+-])?\s*\$\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{2})?)\s*([A-Z]{3})?$/);
+    if (!match) {
+      return null;
+    }
+
+    const magnitude = Number(match[2].replace(/,/g, ''));
+    if (!Number.isFinite(magnitude)) {
+      return null;
+    }
+
+    return {
+      rawAmountValue: match[1] === '-' ? -magnitude : magnitude,
+      currencyCode: match[3] ?? null,
+    };
   };
-  const getCurrencyCode = (value: string): string | null => {
-    const currencyMatch = value.match(/\b([A-Z]{3})\b/);
-    return currencyMatch?.[1] ?? null;
+
+  const formatDate = (date: Date): string =>
+    `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+
+  const calendarDate = (year: number, month: number, day: number): string | null => {
+    const date = new Date(year, month, day);
+    return date.getFullYear() === year && date.getMonth() === month && date.getDate() === day ? formatDate(date) : null;
   };
 
-  const parseTransactionDate = (value: string): string => {
-    const normalizedValue = value.trim().toLowerCase();
+  const parseTransactionDate = (value: string): string | null => {
+    const normalized = value.trim().toLowerCase();
+    const today = new Date();
 
-    if (normalizedValue === 'today' || normalizedValue === 'yesterday') {
-      const relativeDate = new Date();
-      if (normalizedValue === 'yesterday') {
-        relativeDate.setDate(relativeDate.getDate() - 1);
+    if (normalized === 'today' || normalized === 'yesterday') {
+      if (normalized === 'yesterday') {
+        today.setDate(today.getDate() - 1);
       }
-
-      const year = relativeDate.getFullYear();
-      const month = `${relativeDate.getMonth() + 1}`.padStart(2, '0');
-      const day = `${relativeDate.getDate()}`.padStart(2, '0');
-      return `${year}-${month}-${day}`;
+      return formatDate(today);
     }
 
-    const parsed = new Date(value);
-    if (Number.isNaN(parsed.getTime())) {
-      return value;
+    const iso = normalized.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (iso) {
+      return calendarDate(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]));
     }
 
-    const year = parsed.getFullYear();
-    const month = `${parsed.getMonth() + 1}`.padStart(2, '0');
-    const day = `${parsed.getDate()}`.padStart(2, '0');
-    return `${year}-${month}-${day}`;
+    const monthDay = normalized.match(/^([a-z]+)\s+(\d{1,2})(?:,?\s+(\d{4}))?$/);
+    if (!monthDay) {
+      return null;
+    }
+
+    const months = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+    const month = months.findIndex((name) => name === monthDay[1] || name.slice(0, 3) === monthDay[1]);
+    const day = Number(monthDay[2]);
+    if (month === -1) {
+      return null;
+    }
+
+    const year = monthDay[3]
+      ? Number(monthDay[3])
+      : today.getFullYear() - Number(month > today.getMonth() || (month === today.getMonth() && day > today.getDate()));
+    return calendarDate(year, month, day);
   };
 
-  const isSupportedDateHeadingText = (value: string): boolean => {
-    const normalizedValue = value.trim().toLowerCase();
-    if (!normalizedValue) {
-      return false;
-    }
+  const findDateForRow = (row: Element): string | null => {
+    let current: Element | null = row;
 
-    if (normalizedValue === 'today' || normalizedValue === 'yesterday') {
-      return true;
-    }
-
-    return !Number.isNaN(new Date(value).getTime());
-  };
-
-  const isDateHeading = (element: Element): element is HTMLHeadingElement => {
-    if (!(element instanceof HTMLHeadingElement)) {
-      return false;
-    }
-
-    const text = element.textContent?.replace(/\s+/g, ' ').trim() ?? '';
-    return isSupportedDateHeadingText(text);
-  };
-
-  const isTransactionButton = (element: Element): element is HTMLButtonElement => {
-    if (!(element instanceof HTMLButtonElement)) {
-      return false;
-    }
-
-    const texts = Array.from(element.querySelectorAll('p'))
-      .map((paragraph) => paragraph.textContent?.replace(/\s+/g, ' ').trim() ?? '')
-      .filter(Boolean);
-
-    const hasAccountLabel = texts.some((text) => isWealthsimpleAccountLabel(text));
-    const hasAmount = texts.some((text) => /[-+−–]?\s*\$[\d,]+(?:\.\d{2})?\s*[A-Z]{3}/.test(text));
-
-    return hasAccountLabel && hasAmount;
-  };
-
-  const getTimelineElements = () =>
-    Array.from(document.querySelectorAll('h2, button[aria-controls][id$="-header"]')).filter((element) => {
-      if (isDateHeading(element)) {
-        return true;
-      }
-
-      return isTransactionButton(element);
-    });
-
-  const findNearestDateHeadingText = (button: HTMLButtonElement): string => {
-    let currentElement: Element | null = button;
-
-    while (currentElement) {
-      let sibling: Element | null = currentElement.previousElementSibling;
+    while (current) {
+      let sibling = current.previousElementSibling;
       while (sibling) {
-        const directHeading = sibling.matches('h2') ? sibling : sibling.querySelector('h2');
-        if (directHeading instanceof HTMLHeadingElement) {
-          const headingText = directHeading.textContent?.replace(/\s+/g, ' ').trim() ?? '';
-          if (isSupportedDateHeadingText(headingText)) {
-            return headingText;
-          }
+        const headings = sibling.matches('h2, h3') ? [sibling] : Array.from(sibling.querySelectorAll('h2, h3'));
+        const heading = headings.filter((element) => !element.closest('[data-fullstory="cash-activities"]')).pop();
+        if (heading) {
+          return parseTransactionDate(readText(heading));
         }
-
         sibling = sibling.previousElementSibling;
       }
-
-      currentElement = currentElement.parentElement;
+      current = current.parentElement;
     }
 
-    return '';
+    return null;
   };
 
-  const readTransactions = (): Transaction[] => {
-    const timelineElements = getTimelineElements();
+  const createTransaction = (
+    date: string,
+    amountText: string,
+    merchant: string,
+    accountName: string,
+    accountType: TransactionAccountType,
+    category: string,
+    index: number,
+  ): Transaction | null => {
+    const amount = parseAmount(amountText);
+    if (!amount || !merchant || !accountName) {
+      return null;
+    }
+
+    return {
+      key: `${date}-${amountText}-${merchant}-${accountName}-${index}`,
+      date,
+      amountText,
+      amountValue: Math.abs(amount.rawAmountValue),
+      rawAmountValue: amount.rawAmountValue,
+      currencyCode: amount.currencyCode,
+      cardProductName: accountName,
+      merchant,
+      description: category || merchant,
+      maskedCardNumber: '',
+      cardLastFour: '',
+      accountName,
+      accountType,
+      type: amount.rawAmountValue < 0 ? 'debit' : 'credit',
+      category,
+    };
+  };
+
+  // Account details pages group their activity entries under h3 date headings.
+  // The data attributes identify the fields without relying on generated CSS class names.
+  const cashActivities = Array.from(document.querySelectorAll('[data-fullstory="cash-activities"]')).filter((row) =>
+    row.querySelector('button[aria-expanded] [data-text-variant="label.large-bold"][data-text-tabular-nums]'),
+  );
+  if (cashActivities.length > 0) {
+    const pageAccountName = readText(document.querySelector('[data-fullstory="page-account-details"] h1'));
     const transactions: Transaction[] = [];
-    let currentDateText = '';
 
-    timelineElements.forEach((element, index) => {
-      if (isDateHeading(element)) {
-        currentDateText = element.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+    cashActivities.forEach((row, index) => {
+      const button = row.querySelector('button[aria-expanded]');
+      if (!button) {
         return;
       }
 
-      if (!isTransactionButton(element)) {
+      const primary = button.querySelector('[data-text-variant="heading.xsmall-bold"][data-text-color="primary"]');
+      const secondary = button.querySelector('[data-text-variant="body.small"][data-text-color="secondary"]');
+      const merchant = readText(primary?.querySelector('[data-text-variant="label.large-bold"]') ?? primary);
+      const amountText = readText(button.querySelector('[data-text-variant="label.large-bold"][data-text-tabular-nums]'));
+      const category = readText(secondary?.querySelector('[data-text-weight="medium"]') ?? null);
+      const accountName = readText(secondary?.querySelector('[data-text-weight="regular"][data-text-color="tertiary"]') ?? null) || pageAccountName;
+      const date = findDateForRow(row);
+      if (!date) {
         return;
       }
 
-      const texts = Array.from(element.querySelectorAll('p'))
-        .map((paragraph) => paragraph.textContent?.replace(/\s+/g, ' ').trim() ?? '')
-        .filter(Boolean);
-
-      const amountText = texts.find((text) => /[-+−–]?\s*\$[\d,]+(?:\.\d{2})?\s*[A-Z]{3}/.test(text)) ?? '';
-      const accountLabel = texts.find((text) => isWealthsimpleAccountLabel(text)) ?? 'Wealthsimple account';
-      const contentTexts = texts.filter((text) => text !== amountText && text !== accountLabel);
-      const merchant = contentTexts[0] ?? `Transaction ${index + 1}`;
-      const detail = contentTexts[1] ?? '';
-      const accountName = accountLabel.includes('•') ? accountLabel.split('•').pop()?.trim() ?? accountLabel : accountLabel;
-      const accountType = inferAccountType(accountLabel);
-      const rawAmountValue = parseSignedAmount(amountText);
-      const dateText = currentDateText || findNearestDateHeadingText(element);
-
-      transactions.push({
-        key: `${dateText}-${amountText}-${detail || merchant}-${index}`,
-        date: parseTransactionDate(dateText),
-        amountText,
-        amountValue: Math.abs(rawAmountValue),
-        rawAmountValue,
-        currencyCode: getCurrencyCode(amountText),
-        cardProductName: accountName,
-        merchant,
-        description: detail || merchant,
-        maskedCardNumber: '',
-        cardLastFour: '',
-        accountName,
-        accountType,
-        type: inferTransactionType(rawAmountValue),
-        category: detail,
-      });
+      const transaction = createTransaction(date, amountText, merchant, accountName, inferAccountType(accountName), category, index);
+      if (transaction) {
+        transactions.push(transaction);
+      }
     });
 
     return transactions;
-  };
+  }
 
-  return readTransactions();
+  // Preserve the older activity timeline layout, whose transaction buttons contain paragraphs.
+  const isLegacyAccountLabel = (text: string) =>
+    text === 'Chequing' || text.startsWith('Credit card • ') || text.startsWith('Joint chequing • ') || /saving|save/i.test(text);
+
+  const transactions: Transaction[] = [];
+  let currentDate: string | null = null;
+
+  document.querySelectorAll('h2, h3, button[aria-controls][id$="-header"]').forEach((element, index) => {
+    if (element.matches('h2, h3')) {
+      currentDate = parseTransactionDate(readText(element));
+      return;
+    }
+
+    const texts = Array.from(element.querySelectorAll('p')).map(readText).filter(Boolean);
+    const amountText = texts.find((text) => parseAmount(text) !== null) ?? '';
+    const accountLabel = texts.find(isLegacyAccountLabel) ?? '';
+    const contentTexts = texts.filter((text) => text !== amountText && text !== accountLabel);
+    const merchant = contentTexts[0] ?? '';
+    const category = contentTexts[1] ?? '';
+    const accountName = accountLabel.includes('•') ? accountLabel.split('•').pop()?.trim() ?? accountLabel : accountLabel;
+    const date = currentDate ?? findDateForRow(element);
+    if (!date) {
+      return;
+    }
+
+    const transaction = createTransaction(date, amountText, merchant, accountName, inferAccountType(accountLabel), category, index);
+    if (transaction) {
+      transactions.push(transaction);
+    }
+  });
+
+  return transactions;
 };
 
 export const WEALTHSIMPLE_BANK_ADAPTER: BankAdapter = {

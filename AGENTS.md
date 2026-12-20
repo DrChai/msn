@@ -169,7 +169,7 @@ Unless explicitly changing behavior, preserve these assumptions:
 
 - Balance sync logic should remain as stable as possible
 - Transactions are synced to a separate Notion database
-- Negative transaction amounts must stay negative in Notion
+- Transaction amounts are stored as absolute values in Notion, with `Type` distinguishing `debit` and `credit`. Keep the original signed amount for parsing and deduplication.
 - The settings page should auto-save as fields change
 - Database links should persist even before a successful connect
 
