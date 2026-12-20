@@ -191,6 +191,9 @@ export const createNotionClient = (apiKey: string): Client =>
 const getDatabaseProperty = (database: Database, predicate: (property: DatabaseProperty) => boolean): DatabaseProperty | undefined =>
   database.properties.find(predicate);
 
+const findPropertyByName = (database: Database, name: string): DatabaseProperty | undefined =>
+  getDatabaseProperty(database, (property) => property.name === name);
+
 const missingBalanceFields = (database: Database): string[] => {
   const missing: string[] = [];
 
@@ -250,9 +253,6 @@ const buildSchemaStatus = (
     notes,
   };
 };
-
-const findPropertyByName = (database: Database, name: string): DatabaseProperty | undefined =>
-  getDatabaseProperty(database, (property) => property.name === name);
 
 const findPropertyByType = (database: Database, type: string): DatabaseProperty | undefined =>
   getDatabaseProperty(database, (property) => property.type === type);

@@ -467,7 +467,9 @@ Alpine.data('popup', () => ({
       .filter((accountKey: string) => this.selectedAccounts.includes(accountKey));
 
     const settings = await getExtensionSettings();
-    const currentBankScopedAccountKeys = this.filteredAccts.map((account: Account) => toBankScopedAccountKey(this.currentBankId!, getAccountSelectionKey(account)));
+    const currentBankScopedAccountKeys = this.filteredAccts.map((account: Account) =>
+      toBankScopedAccountKey(this.currentBankId!, getAccountSelectionKey(account)),
+    );
     const mergedAvailableAccounts = Object.fromEntries(
       Object.entries(settings.availableAccounts).filter(
         ([key]) => !currentBankScopedAccountKeys.includes(key) && !this.filteredAccts.some((account: Account) => getAccountSelectionKey(account) === key),
@@ -717,7 +719,10 @@ Alpine.data('popup', () => ({
         }),
       );
       this.syncBtnTitle = 'Synced';
-      this.syncResultMessage = `Created ${unsyncedTransactions.length} transaction${unsyncedTransactions.length === 1 ? '' : 's'}, skipped ${skippedCount} duplicate${skippedCount === 1 ? '' : 's'}.`;
+      const createdCount = unsyncedTransactions.length;
+      this.syncResultMessage =
+        `Created ${createdCount} transaction${createdCount === 1 ? '' : 's'}, ` +
+        `skipped ${skippedCount} duplicate${skippedCount === 1 ? '' : 's'}.`;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       window.dispatchEvent(
